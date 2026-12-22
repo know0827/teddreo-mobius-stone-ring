@@ -687,7 +687,7 @@ function startLineLogin(){
 
 let state = {
   shape:'mobius', previewShape:null, width:3,
-  gemColor:'diamondwhite', gemChosen:false, gemEmbed:true,
+  gemColor:'diamondwhite', gemChosen:false, gemEmbed:true, gemStars:false,
   finish:'polish',
   engraveInnerOn:false, engraveInnerText:'',
   engraveOuterOn:false, engraveOuterText:'',
@@ -1529,6 +1529,12 @@ function engraveArcRadians(radius, cylH){
 
 /* 寶石照片貼圖快取。所有寶石照片會在 initThree() 執行時一次預先載入完成,
    之後點選任何顏色都是直接套用已載入好的貼圖,不會有非同步載入延遲或忽有忽無的問題 */
+/* 兩角星:主石兩側各刻一顆細長的兩角星(沿戒圈方向兩端尖) */
+const STAR_NAME = '兩側刻兩角星';
+function gemLabel(){
+  const g = GEM_COLORS.find(x=>x.key===state.gemColor);
+  return g.name + (state.gemChosen && state.gemStars ? '・'+STAR_NAME : '');
+}
 const _gemTextureCache = {};
 function getGemTexture(gemInfo){
   if(!_gemTextureCache[gemInfo.key]){
@@ -1646,6 +1652,47 @@ function _rebuildRingNow(){
     gem.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1), targetNormal);
     gem.renderOrder = 1;
     ringGroup.add(gem);
+
+    /* 兩角星(與後台「兩角芒星」同形、與六芒星同樣的刻印光澤):
+       取六芒星左右兩支長角,以主石中心為原點(單位=主石半徑),每支是 中心 → 內凹點(±30°、半徑 0.84) → 尖端(距中心 2.6)
+       的細長風箏形;每個頂點都從戒圈外側朝軸心打一條射線,取戒圈表面實際位置,再沿表面法線微微凸起,
+       所以星芒會貼合扭轉的曲面(像六芒星那樣是一片微凸的銀白金屬),而不是一塊平板 */
+    if(state.gemStars){
+      ringGroup.updateMatrixWorld(true);
+      const TIP = 2.6, INN = 0.84, ix = INN*Math.cos(Math.PI/6)*gemR, iy = INN*Math.sin(Math.PI/6)*gemR, tipX = TIP*gemR;
+      const pop = Math.min(0.1, Math.max(0.05, gemR*0.18));
+      const rc = new THREE.Raycaster(), mw = bandMesh.matrixWorld;
+      const surfAt = (x, y)=>{
+        const th = gemTheta + x/MAIN_RADIUS_MM, c = Math.cos(th), sn = Math.sin(th);
+        const oL = new THREE.Vector3((MAIN_RADIUS_MM+6)*c, (MAIN_RADIUS_MM+6)*sn, waveW + y), dL = new THREE.Vector3(-c, -sn, 0);
+        rc.set(oL.clone().applyMatrix4(mw), dL.clone().transformDirection(mw));
+        const hit = rc.intersectObject(bandMesh, false)[0];
+        if(!hit) return null;
+        const p = bandMesh.worldToLocal(hit.point.clone());
+        const n = hit.face.normal.clone(); if(n.dot(dL) > 0) n.negate();    /* 法線朝外 */
+        return p.add(n.multiplyScalar(pop));
+      };
+      const sMat = new THREE.MeshStandardMaterial({color:0x8e9298, metalness:0.9, roughness:0.28, side:THREE.DoubleSide});   /* 刻印色澤:比戒圈深一階的灰銀 */
+      const SUB = 8, pos = [];
+      const C = surfAt(0,0);
+      const STAR_TILT = (window.__starTilt!==undefined ? window.__starTilt : 12)*Math.PI/180;   /* 像實品照片:星芒整體斜一點 */
+      const tc = Math.cos(STAR_TILT), ts = Math.sin(STAR_TILT);
+      if(C) [-1,1].forEach(sd=>{
+        const poly = [[sd*ix,-iy],[sd*tipX,0],[sd*ix,iy]].map(q=>[q[0]*tc - q[1]*ts, q[0]*ts + q[1]*tc]);
+        const ring = [];
+        for(let i=0;i<3;i++){ const p1 = poly[i], p2 = poly[(i+1)%3];
+          for(let k=0;k<SUB;k++){ const t = k/SUB; ring.push([p1[0]+(p2[0]-p1[0])*t, p1[1]+(p2[1]-p1[1])*t]); } }
+        const R = ring.map(q=>surfAt(q[0], q[1]) || C);
+        for(let i=0;i<R.length;i++){ const b2 = R[i], c2 = R[(i+1)%R.length]; pos.push(C.x,C.y,C.z, b2.x,b2.y,b2.z, c2.x,c2.y,c2.z); }
+      });
+      if(pos.length){
+        const sg = new THREE.BufferGeometry();
+        sg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        sg.computeVertexNormals();
+        const sm = new THREE.Mesh(sg, sMat); sm.renderOrder = 0;
+        ringGroup.add(sm);
+      }
+    }
   }
 
   if(state.finish==='stars' || state.finish==='polishStars' || state.finish==='matteStars'){
@@ -1818,7 +1865,7 @@ function engravePreviewSVG(){
 const SECTIONS = [
   {id:'shape', num:'01', title:'戒指形狀', summary:()=>SHAPES.find(s=>s.key===state.shape).name},
   {id:'width', num:'02', title:'戒指寬度', summary:()=>state.width+'mm'},
-  {id:'gem', num:'03', title:'主石顏色', summary:()=> GEM_COLORS.find(g=>g.key===state.gemColor).name},
+  {id:'gem', num:'03', title:'主石顏色', summary:()=> gemLabel()},
   {id:'finish', num:'04', title:'外圈表面工藝', summary:()=>FINISHES.find(f=>f.key===state.finish).name},
   {id:'engrave', num:'05', title:'刻字設計', summary:()=>{
     const parts = [];
@@ -1879,6 +1926,14 @@ function sectionBody(id){
           <p class="gem-name">${g.name.replace('・','<br>')}</p>
           <p class="gem-meaning">${g.meaning}</p>
         </div>`).join('')}</div>
+      <p class="sub-lbl" style="margin:18px 0 0;font-size:13px;">兩角星</p>
+      <div class="opt-grid" style="grid-template-columns:repeat(2,1fr);">${[[false,'不加兩角星','主石旁維持素面'],[true,STAR_NAME,'主石左右兩側各刻一顆兩角星']].map(([v,n,d])=>`
+        <div class="opt-card ${state.gemStars===v?'selected':''}" style="padding:10px 10px;display:flex;flex-direction:column;justify-content:flex-start;" tabindex="0" role="button"
+             onclick="setGemStars(${v})" onkeydown="if(event.key==='Enter'){setGemStars(${v})}">
+          <p class="opt-name" style="margin:0 0 6px;font-size:15px;">${n}</p>
+          <p class="opt-desc" style="margin:0;">${d}</p>
+        </div>`).join('')}</div>
+      ${state.gemChosen ? '' : '<p class="opt-desc" style="margin-top:8px;">請先挑選主石顏色,預覽才會看到兩角星</p>'}
     `;
   }
   if(id==='finish'){
@@ -1967,7 +2022,7 @@ function sectionBody(id){
       <div class="card">
         <h3>訂單資訊</h3>
         <div class="order-row"><span class="l">形狀 / 寬度</span><span class="v">${shapeInfo.name}・${state.width}mm</span></div>
-        <div class="order-row"><span class="l">寶石</span><span class="v">${GEM_COLORS.find(g=>g.key===state.gemColor).name}</span></div>
+        <div class="order-row"><span class="l">寶石</span><span class="v">${gemLabel()}</span></div>
         <div class="order-row"><span class="l">表面工藝</span><span class="v">${finishInfo.name}</span></div>
         <div class="order-row"><span class="l">刻字</span><span class="v">${engraveSummaryText()}</span></div>
         <div class="order-row"><span class="l">戒指尺寸</span><span class="v">${state.ringSize ? state.ringSize+' 號' : '(尚未填寫)'}</span></div>
@@ -2067,6 +2122,7 @@ function setWidth(mm){
   if(!allowed.includes(mm)) return;
   state.width = mm; advanceStep('width'); refreshAll();
 }
+function setGemStars(v){ state.gemStars = v; refreshAll(); }
 function setGemColor(key){ state.gemColor = key; state.gemChosen = true; advanceStep('gem'); refreshAll(); }
 function setFinish(key){
   state.finish = key; advanceStep('finish'); refreshAll();
@@ -2120,7 +2176,7 @@ function buildOrderText(){
     `【${BRAND_NAME} 訂購資訊】`,
     `戒指形狀:${shapeInfo.name}`,
     `戒指寬度:${state.width}mm`,
-    `寶石:${GEM_COLORS.find(g=>g.key===state.gemColor).name}`,
+    `寶石:${gemLabel()}`,
     `表面工藝:${finishInfo.name}`,
     `刻字內容:${engraveSummaryText()}`,
     `戒指尺寸:${state.ringSize ? state.ringSize+' 號' : '(尚未填寫)'}`,
@@ -2187,7 +2243,7 @@ function buildOrderCanvas(){
   const rows = [
     ['戒指形狀', shapeInfo.name],
     ['戒指寬度', state.width+'mm'],
-    ['主石顏色', gemInfo.name],
+    ['主石顏色', gemLabel()],
     ['表面工藝', finishInfo.name],
     ['刻字內容', engraveSummaryText()],
     ['戒指尺寸', state.ringSize ? state.ringSize+' 號' : '(尚未填寫)'],
@@ -2290,7 +2346,7 @@ function buildDesignPhotoCanvas(){
   const orderRows = [
     ['戒指形狀', shapeInfo.name],
     ['戒指寬度', state.width+'mm'],
-    ['主石顏色', gemInfo.name],
+    ['主石顏色', gemLabel()],
     ['表面工藝', finishInfo.name],
     ['戒指尺寸', state.ringSize ? state.ringSize+' 號' : '(尚未填寫)'],
   ];
@@ -2567,7 +2623,7 @@ async function submitDesignByLine(){
       shape_name: shapeInfo.name,
       width_mm: state.width + 'mm',
       finish_name: finishInfo.name,
-      gem_name: state.gemChosen ? gemInfo.name : '不鑲嵌寶石',
+      gem_name: state.gemChosen ? gemLabel() : '不鑲嵌寶石',
       ring_size: state.ringSize ? (state.ringSize + ' 號') : '(尚未填寫)',
       engrave_inner: engraveInner,
       engrave_outer: engraveOuter,
@@ -2620,7 +2676,7 @@ function submitOrLoginThenSend(){
 
 function restartAll(){
   state = {
-    shape:'mobius', previewShape:null, width:3, gemColor:'diamondwhite', gemChosen:false, gemEmbed:true,
+    shape:'mobius', previewShape:null, width:3, gemColor:'diamondwhite', gemChosen:false, gemEmbed:true, gemStars:false,
     finish:'polish', engraveInnerOn:false, engraveInnerText:'', engraveOuterOn:false, engraveOuterText:'', engraveSideOn:false, engraveSideText:'', engraveInnerColor:'silver', engraveOuterColor:'silver', engraveSideColor:'silver', engraveInnerFont:'specialelite', engraveOuterFont:'notoserif', engraveSideFont:'notoserif',
     ringSize:'', customerName:'', customerPhone:'', openSection:'shape', revealedStep:0
   };
